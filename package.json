@@ -1,0 +1,77 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "orbit",
+  "title": "Orbit",
+  "description": "Find your Orbit projects and open them in the desktop app.",
+  "icon": "icon.png",
+  "author": "mason",
+  "license": "MIT",
+  "platforms": [
+    "macOS"
+  ],
+  "categories": [
+    "Developer Tools",
+    "Productivity"
+  ],
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.22.2"
+  },
+  "packageManager": "pnpm@10.12.1",
+  "commands": [
+    {
+      "name": "search-projects",
+      "title": "Search Projects",
+      "description": "Search Orbit projects and open them in Orbit.",
+      "mode": "view"
+    }
+  ],
+  "preferences": [
+    {
+      "name": "mcpConfiguration",
+      "title": "Orbit MCP Configuration",
+      "description": "In Orbit, open Settings → Connections → Connect an AI client, copy the configuration, and paste it here. This starts the configured local command.",
+      "type": "textfield",
+      "required": true
+    },
+    {
+      "name": "deepLinkScheme",
+      "title": "Open Projects In",
+      "description": "Match the app to the workspace in your MCP configuration. Use Orbit Development for development workspace data.",
+      "type": "dropdown",
+      "required": true,
+      "default": "orbit",
+      "data": [
+        {
+          "title": "Orbit",
+          "value": "orbit"
+        },
+        {
+          "title": "Orbit Development",
+          "value": "orbit-dev"
+        }
+      ]
+    }
+  ],
+  "scripts": {
+    "dev": "ray develop",
+    "build": "ray build -e dist",
+    "lint": "ray lint",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "format": "prettier --write src tests package.json tsconfig.json eslint.config.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@raycast/api": "^2.14.1"
+  },
+  "devDependencies": {
+    "@raycast/eslint-config": "^2.2.0",
+    "@types/node": "26.6.5",
+    "@types/react": "19.3.0",
+    "eslint": "^10.16.0",
+    "prettier": "^3.0.0",
+    "typescript": "~6.0.3"
+  }
+}
