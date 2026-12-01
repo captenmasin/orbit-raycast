@@ -1,14 +1,22 @@
 import { useEffect, useState } from "react";
-import { getPreferenceValues } from "@raycast/api";
-import { parseConnection, readWorkspace, type Project } from "../lib/orbit.ts";
+import { getApplications } from "@raycast/api";
+import { readWorkspace, type Project } from "../lib/orbit.ts";
+import { detectConnection } from "../lib/installation.ts";
 import { readProject, type ProjectDetails } from "../lib/projects.ts";
 
-export function connection() {
-  return parseConnection(getPreferenceValues<Preferences>().mcpConfiguration);
+export async function connection() {
+  let applications;
+  try {
+    applications = await getApplications();
+  } catch {
+    throw new Error(
+      "Could not locate installed apps. Open Orbit, then refresh.",
+    );
+  }
+  return detectConnection(applications);
 }
 
 export function useWorkspace() {
-  const configuration = getPreferenceValues<Preferences>().mcpConfiguration;
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
@@ -21,7 +29,7 @@ export function useWorkspace() {
     async function load() {
       try {
         await readWorkspace(
-          parseConnection(configuration),
+          await connection(),
           controller.signal,
           (projects) => {
             if (!controller.signal.aborted) setProjects([...projects]);
@@ -40,7 +48,7 @@ export function useWorkspace() {
     }
     void load();
     return () => controller.abort();
-  }, [configuration, revision]);
+  }, [revision]);
   return {
     projects,
     loading,
@@ -50,7 +58,6 @@ export function useWorkspace() {
 }
 
 export function useProject(projectId: string) {
-  const configuration = getPreferenceValues<Preferences>().mcpConfiguration;
   const [details, setDetails] = useState<ProjectDetails>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
@@ -64,7 +71,7 @@ export function useProject(projectId: string) {
       if (!projectId) return;
       try {
         const details = await readProject(
-          parseConnection(configuration),
+          await connection(),
           projectId,
           controller.signal,
         );
@@ -82,7 +89,7 @@ export function useProject(projectId: string) {
     }
     void load();
     return () => controller.abort();
-  }, [configuration, projectId, revision]);
+  }, [projectId, revision]);
   return {
     details: details?.id === projectId ? details : undefined,
     loading,

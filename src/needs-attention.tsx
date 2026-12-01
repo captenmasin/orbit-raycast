@@ -1,18 +1,11 @@
 import { useEffect, useState } from "react";
-import {
-  Action,
-  ActionPanel,
-  Color,
-  Icon,
-  List,
-  getPreferenceValues,
-} from "@raycast/api";
+import { Action, ActionPanel, Color, Icon, List } from "@raycast/api";
 import { ConnectionActions, projectIcon } from "./components/common.tsx";
 import { readAttention, type AttentionProject } from "./lib/attention.ts";
-import { parseConnection, projectDeepLink } from "./lib/orbit.ts";
+import { projectDeepLink } from "./lib/orbit.ts";
+import { connection } from "./hooks/use-orbit.ts";
 
 export default function NeedsAttention() {
-  const configuration = getPreferenceValues<Preferences>().mcpConfiguration;
   const [rows, setRows] = useState<AttentionProject[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
@@ -25,13 +18,9 @@ export default function NeedsAttention() {
     setError(undefined);
     async function load() {
       try {
-        await readAttention(
-          parseConnection(configuration),
-          controller.signal,
-          (rows) => {
-            if (!controller.signal.aborted) setRows(rows);
-          },
-        );
+        await readAttention(await connection(), controller.signal, (rows) => {
+          if (!controller.signal.aborted) setRows(rows);
+        });
       } catch (error) {
         if (!controller.signal.aborted)
           setError(
@@ -45,7 +34,7 @@ export default function NeedsAttention() {
     }
     void load();
     return () => controller.abort();
-  }, [configuration, revision]);
+  }, [revision]);
 
   const refresh = () => setRevision((value) => value + 1);
   const visible = rows.filter(({ summary, error }) =>

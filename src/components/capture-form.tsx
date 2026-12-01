@@ -103,13 +103,13 @@ export function CaptureForm({
     try {
       if (mode === "task")
         await createTask(
-          connection(),
+          await connection(),
           values.projectId,
           values.columnId!,
           text,
           values.description ?? "",
         );
-      else await appendScratchpad(connection(), values.projectId, text);
+      else await appendScratchpad(await connection(), values.projectId, text);
       toast.style = Toast.Style.Success;
       toast.title = mode === "task" ? "Task added" : "Added to scratchpad";
       toast.primaryAction = {

@@ -39,7 +39,7 @@ export async function withOrbit<T>(
     } catch {
       signal?.throwIfAborted();
       throw new Error(
-        "Could not connect to Orbit. Check the MCP configuration in extension preferences.",
+        "Could not connect to Orbit. Open or update Orbit, then refresh.",
       );
     }
 

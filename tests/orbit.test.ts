@@ -1,17 +1,26 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import {
-  parseConnection,
   parseProjects,
   projectDeepLink,
   readWorkspace,
 } from "../src/lib/orbit.ts";
 import { projectInitials } from "../src/lib/project-icons.ts";
+import { detectConnection } from "../src/lib/installation.ts";
 import {
   appendNotes,
   appendScratchpad,
@@ -24,43 +33,123 @@ import {
 import { readAttention, summarizeInspection } from "../src/lib/attention.ts";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
-const connection = {
-  command: "/Applications/Orbit.app/Contents/Resources/build/php/php",
-  args: [
-    "/Applications/Orbit.app/Contents/Resources/build/app/artisan",
-    "mcp:start",
-    "orbit",
-  ],
-  env: {
-    DB_DATABASE:
-      "/Users/example/Library/Application Support/orbit/database/database.sqlite",
-  },
-};
+function installation(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "orbit-autodetect-"));
+  const home = join(root, "User Home");
+  const app = join(root, "Personal Apps", "Renamed Orbit.app");
+  const php = join(app, "Contents", "Resources", "build", "php", "php");
+  const artisan = join(app, "Contents", "Resources", "build", "app", "artisan");
+  const data = join(home, "Library", "Application Support", "orbit");
+  const database = join(data, "database", "database.sqlite");
+  const storage = join(data, "storage");
+  for (const directory of [
+    join(php, ".."),
+    join(artisan, ".."),
+    join(database, ".."),
+    storage,
+  ])
+    mkdirSync(directory, { recursive: true });
+  writeFileSync(php, "runtime fixture", { mode: 0o755 });
+  writeFileSync(artisan, "entrypoint fixture");
+  writeFileSync(database, "database fixture");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return {
+    root,
+    home,
+    app,
+    php,
+    artisan,
+    database,
+    storage,
+    applications: [{ path: app, bundleId: "com.spacemancodes.orbit" }],
+  };
+}
 
-test("accepts the exact copied Orbit configuration and the server object", () => {
-  assert.deepEqual(
-    parseConnection(JSON.stringify({ mcpServers: { orbit: connection } })),
-    { ...connection, cwd: undefined },
-  );
-  assert.deepEqual(parseConnection(JSON.stringify(connection)), {
-    ...connection,
-    cwd: undefined,
+test("detects Orbit by app identifier in a custom directory without pasted configuration", async (t) => {
+  const fixture = installation(t);
+  assert.deepEqual(await detectConnection(fixture.applications, fixture.home), {
+    command: fixture.php,
+    args: [fixture.artisan, "mcp:start", "orbit"],
+    env: {
+      DB_CONNECTION: "sqlite",
+      DB_DATABASE: fixture.database,
+      LARAVEL_STORAGE_PATH: fixture.storage,
+      NATIVEPHP_RUNNING: "false",
+    },
   });
 });
 
-test("rejects missing servers, malformed JSON, and invalid process parameters", () => {
-  for (const value of [
-    "not json",
-    "null",
-    JSON.stringify({ mcpServers: { other: connection } }),
-    JSON.stringify({ ...connection, command: "php" }),
-    JSON.stringify({ ...connection, args: "artisan mcp:start orbit" }),
-    JSON.stringify({ ...connection, args: [null] }),
-    JSON.stringify({ ...connection, env: { DB_DATABASE: false } }),
-    JSON.stringify({ ...connection, cwd: "relative" }),
-  ]) {
-    assert.throws(() => parseConnection(value), /configuration|connection/);
-  }
+test("rejects unrelated apps and missing bundled runtimes", async (t) => {
+  const fixture = installation(t);
+  await assert.rejects(detectConnection([], fixture.home), /not installed/);
+  await assert.rejects(
+    detectConnection(
+      [{ path: fixture.app, bundleId: "com.example.orbit" }],
+      fixture.home,
+    ),
+    /not installed/,
+  );
+  await assert.rejects(
+    detectConnection(
+      [{ path: "relative/Orbit.app", bundleId: "com.spacemancodes.orbit" }],
+      fixture.home,
+    ),
+    /not installed/,
+  );
+  rmSync(fixture.php);
+  await assert.rejects(
+    detectConnection(fixture.applications, fixture.home),
+    /runtime is unavailable/,
+  );
+});
+
+test("asks for Orbit's first launch without creating a missing workspace", async (t) => {
+  const fixture = installation(t);
+  rmSync(fixture.database);
+  await assert.rejects(
+    detectConnection(fixture.applications, fixture.home),
+    /Open Orbit once/,
+  );
+  assert.equal(existsSync(fixture.database), false);
+  mkdirSync(fixture.database);
+  await assert.rejects(
+    detectConnection(fixture.applications, fixture.home),
+    /Open Orbit once/,
+  );
+});
+
+test("validates executable and workspace read permissions", async (t) => {
+  const fixture = installation(t);
+  chmodSync(fixture.php, 0o644);
+  await assert.rejects(
+    detectConnection(fixture.applications, fixture.home),
+    /runtime is unavailable/,
+  );
+  chmodSync(fixture.php, 0o755);
+  chmodSync(fixture.database, 0o000);
+  await assert.rejects(
+    detectConnection(fixture.applications, fixture.home),
+    /cannot read Orbit/,
+  );
+});
+
+test("rediscovers the runtime after Orbit moves instead of keeping stale paths", async (t) => {
+  const fixture = installation(t);
+  const moved = join(fixture.root, "Moved Orbit.app");
+  renameSync(fixture.app, moved);
+  await assert.rejects(
+    detectConnection(fixture.applications, fixture.home),
+    /runtime is unavailable/,
+  );
+  const connection = await detectConnection(
+    [{ path: moved, bundleId: "com.spacemancodes.orbit" }],
+    fixture.home,
+  );
+  assert.equal(
+    connection.command,
+    join(moved, "Contents", "Resources", "build", "php", "php"),
+  );
+  assert.equal(connection.env?.DB_DATABASE, fixture.database);
 });
 
 test("opens projects in the installed Orbit app and rejects unsafe targets", () => {

@@ -1,4 +1,3 @@
-import { isAbsolute } from "node:path";
 import { withOrbit, type OrbitCall, type Connection } from "./client.ts";
 import { parseProjectDetails, type ProjectDetails } from "./projects.ts";
 export type { Connection } from "./client.ts";
@@ -18,49 +17,6 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function parseConnection(configuration: string): Connection {
-  let value: unknown;
-  try {
-    value = JSON.parse(configuration);
-  } catch {
-    throw new Error(
-      "Paste the JSON configuration copied from Orbit Settings → Connections.",
-    );
-  }
-
-  if (isObject(value) && "mcpServers" in value) {
-    value = isObject(value.mcpServers) ? value.mcpServers.orbit : undefined;
-  }
-
-  if (
-    !isObject(value) ||
-    typeof value.command !== "string" ||
-    !isAbsolute(value.command) ||
-    !Array.isArray(value.args) ||
-    !value.args.every(
-      (argument): argument is string => typeof argument === "string",
-    ) ||
-    (value.env !== undefined &&
-      (!isObject(value.env) ||
-        !Object.values(value.env).every(
-          (entry) => typeof entry === "string",
-        ))) ||
-    (value.cwd !== undefined &&
-      (typeof value.cwd !== "string" || !isAbsolute(value.cwd)))
-  ) {
-    throw new Error(
-      "The Orbit connection is invalid. Copy its configuration again from Orbit Settings → Connections.",
-    );
-  }
-
-  return {
-    command: value.command,
-    args: value.args,
-    env: value.env as Record<string, string> | undefined,
-    cwd: value.cwd as string | undefined,
-  };
 }
 
 export function parseProjects(value: unknown): Project[] {
