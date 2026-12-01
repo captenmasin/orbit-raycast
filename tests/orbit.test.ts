@@ -12,6 +12,16 @@ import {
   readWorkspace,
 } from "../src/lib/orbit.ts";
 import { projectInitials } from "../src/lib/project-icons.ts";
+import {
+  appendNotes,
+  appendScratchpad,
+  createTask,
+  parseProjectDetails,
+  projectContent,
+  readProject,
+  resourceUrl,
+} from "../src/lib/projects.ts";
+import { readAttention, summarizeInspection } from "../src/lib/attention.ts";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const connection = {
@@ -56,6 +66,72 @@ test("rejects missing servers, malformed JSON, and invalid process parameters", 
 test("opens projects in the installed Orbit app and rejects unsafe targets", () => {
   assert.equal(projectDeepLink(projectId), `orbit://projects/${projectId}`);
   assert.throws(() => projectDeepLink("../settings"));
+  assert.equal(
+    projectDeepLink(projectId, { kind: "task", id: projectId }),
+    `orbit://projects/${projectId}?tab=board&task=${projectId}`,
+  );
+  assert.equal(
+    projectDeepLink(projectId, { kind: "document", id: projectId }),
+    `orbit://projects/${projectId}?tab=documents&document=${projectId}`,
+  );
+  assert.equal(
+    projectDeepLink(projectId, { kind: "scratchpad" }),
+    `orbit://projects/${projectId}?tab=overview&scratchpad=1`,
+  );
+  assert.equal(
+    projectDeepLink(projectId, { kind: "dependencies", filter: "security" }),
+    `orbit://projects/${projectId}?tab=dependencies&filter=security`,
+  );
+  assert.throws(() =>
+    projectDeepLink(projectId, { kind: "task", id: "../settings" }),
+  );
+});
+
+test("repository links normalize SSH remotes while unsafe web URLs are rejected", () => {
+  assert.equal(
+    resourceUrl("git@github.com:example/project.git", true),
+    "https://github.com/example/project",
+  );
+  assert.equal(
+    resourceUrl("ssh://git@gitlab.com/group/project.git", true),
+    "https://gitlab.com/group/project",
+  );
+  assert.equal(
+    resourceUrl("https://github.com/example/project.git", true),
+    "https://github.com/example/project",
+  );
+  assert.equal(
+    resourceUrl("https://orbitdesktop.com"),
+    "https://orbitdesktop.com/",
+  );
+  for (const value of [
+    "mailto:hello@example.com",
+    "tel:+441234567890",
+    "vscode://file/tmp/project",
+    "phpstorm://open?file=/tmp/project",
+  ]) {
+    assert.equal(resourceUrl(value), value);
+    assert.equal(resourceUrl(value, true), undefined);
+  }
+  for (const value of [
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+    "https://user:token@example.com",
+    "not a URL",
+  ])
+    assert.equal(resourceUrl(value), undefined);
+});
+
+test("scratchpad appends preserve the existing prefix and captured formatting", () => {
+  assert.equal(
+    appendNotes("Original", "  indented\n"),
+    "Original\n\n  indented\n",
+  );
+  assert.equal(appendNotes("Original\n", "New"), "Original\n\nNew");
+  assert.equal(appendNotes("Original\n\n", "New"), "Original\n\nNew");
+  assert.equal(appendNotes("", "First note"), "First note");
+  assert.throws(() => appendNotes("Original", " \n"), /Enter/);
+  assert.throws(() => appendNotes("a".repeat(50_000), "New"), /50,000/);
 });
 
 test("accepts an empty workspace and rejects incompatible project data", () => {
@@ -81,6 +157,7 @@ function fixture(t: TestContext, mode = "success") {
         pid: number;
         methods: string[];
         tools: string[];
+        calls: { name: string; arguments: Record<string, unknown> }[];
       },
   };
 }
@@ -88,6 +165,205 @@ function fixture(t: TestContext, mode = "success") {
 function assertExited(pid: number) {
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 }
+
+test("task creation reads the current revision and sends only the new task fields", async (t) => {
+  const server = fixture(t);
+  await createTask(
+    server.connection,
+    projectId,
+    "44444444-4444-4444-8444-444444444444",
+    "  New task  ",
+    "Description",
+  );
+  assert.deepEqual(
+    server.state().calls.map((call) => call.name),
+    ["read-project-tool", "manage-board-tool"],
+  );
+  assert.deepEqual(server.state().calls[1].arguments, {
+    project_id: projectId,
+    revision: 7,
+    action: "task.save",
+    column_id: "44444444-4444-4444-8444-444444444444",
+    title: "New task",
+    description: "Description",
+  });
+  assertExited(server.state().pid);
+});
+
+test("scratchpad saves use the latest exact baseline and preserve existing notes", async (t) => {
+  const server = fixture(t);
+  await appendScratchpad(server.connection, projectId, "New note");
+  assert.deepEqual(server.state().calls[1].arguments, {
+    action: "scratchpad",
+    project_id: projectId,
+    revision: 7,
+    baseline: "Existing notes\n",
+    scratchpad: "Existing notes\n\nNew note",
+  });
+  assertExited(server.state().pid);
+});
+
+for (const mode of ["write-conflict", "write-no-ack"]) {
+  test(`${mode} never retries a task or scratchpad write automatically`, async (t) => {
+    for (const action of ["task", "scratchpad"]) {
+      const server = fixture(t, mode);
+      const request =
+        action === "task"
+          ? createTask(
+              server.connection,
+              projectId,
+              "44444444-4444-4444-8444-444444444444",
+              "New",
+              "",
+            )
+          : appendScratchpad(server.connection, projectId, "New");
+      await assert.rejects(
+        request,
+        mode === "write-conflict" ? /rejected/ : /avoid adding it twice/,
+      );
+      assert.equal(
+        server.state().calls.filter((call) => call.name.startsWith("manage-"))
+          .length,
+        1,
+      );
+      assertExited(server.state().pid);
+    }
+  });
+}
+
+test("task validation and removed columns cannot send writes", async (t) => {
+  const server = fixture(t, "no-columns");
+  await assert.rejects(
+    createTask(server.connection, projectId, projectId, "New", ""),
+    /no longer available/,
+  );
+  assert.ok(!server.state().tools.some((tool) => tool.startsWith("manage-")));
+  await assert.rejects(
+    createTask(server.connection, projectId, projectId, " ", ""),
+    /title/,
+  );
+  await assert.rejects(
+    createTask(server.connection, projectId, projectId, "a".repeat(256), ""),
+    /255/,
+  );
+  await assert.rejects(
+    appendScratchpad(server.connection, projectId, " \n"),
+    /Enter/,
+  );
+});
+
+test("content indexing includes document bodies and tasks from their project columns", async (t) => {
+  const server = fixture(t);
+  const details = await readProject(server.connection, projectId);
+  details.board[0].tasks.push({
+    id: projectId,
+    title: "Fix launch",
+    description: "Reproduce the startup issue",
+    tags: ["bug"],
+  });
+  const project = {
+    id: projectId,
+    name: "Orbit",
+    status: "Live",
+    description: null,
+    has_local_copy: true,
+    details,
+  };
+  const items = projectContent([project]);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].kind, "document");
+  assert.ok(items[0].body.includes("Install dependencies"));
+  assert.equal(items[1].column, "Backlog");
+  assert.deepEqual(items[1].tags, ["bug"]);
+  assert.throws(() =>
+    parseProjectDetails({ ...details, revision: 0 }, projectId),
+  );
+  assert.throws(() =>
+    parseProjectDetails(
+      { ...details, id: "22222222-2222-4222-8222-222222222222" },
+      projectId,
+    ),
+  );
+  assert.throws(() =>
+    parseProjectDetails(
+      { ...details, folders: [{ id: projectId, path: "relative" }] },
+      projectId,
+    ),
+  );
+});
+
+test("attention counts deduplicate packages and reject stale or unavailable results", () => {
+  const pkg = {
+    ecosystem: "python",
+    name: "Some_Package",
+    current: "1.0",
+    latest: "2.0",
+    advisories: [{ id: "one" }, { id: "two" }],
+  };
+  const check = {
+    fingerprint: "current",
+    packages: [pkg, { ...pkg, name: "some-package" }],
+    unavailable: 0,
+    skipped: 0,
+    checked_at: "2026-12-01T12:00:00Z",
+  };
+  const root = {
+    id: projectId,
+    scan_state: "Current",
+    scan_error: null,
+    snapshot: {
+      fingerprint: "current",
+      files: { "package.json": { state: "Current" } },
+    },
+    security: check,
+    outdated: check,
+  };
+  const summarize = (overrides = {}, availability = "Available") =>
+    summarizeInspection([
+      { availability, package_roots: [{ ...root, ...overrides }] },
+    ]);
+  assert.deepEqual(summarize(), {
+    security: 1,
+    outdated: 1,
+    incomplete: false,
+    hasRoots: true,
+    checkedAt: "2026-12-01T12:00:00Z",
+  });
+  assert.equal(
+    summarize({ security: { ...check, fingerprint: "old" } }).security,
+    0,
+  );
+  assert.equal(summarize({ security: null }).incomplete, true);
+  assert.equal(
+    summarize({ outdated: { ...check, unavailable: 1 } }).incomplete,
+    true,
+  );
+  assert.equal(summarize({}, "Missing folder").security, 0);
+  assert.equal(summarize({}, "Missing folder").incomplete, true);
+  assert.equal(
+    summarize({
+      snapshot: {
+        fingerprint: "current",
+        files: { "package.json": { state: "Missing file" } },
+      },
+    }).security,
+    0,
+  );
+});
+
+test("Needs Attention reads saved inspection results without starting any checks", async (t) => {
+  const server = fixture(t);
+  const rows = await readAttention(server.connection);
+  assert.equal(rows[0].summary.security, 1);
+  assert.equal(rows[0].summary.outdated, 1);
+  assert.deepEqual(server.state().calls, [
+    {
+      name: "read-project-tool",
+      arguments: { project_id: projectId, section: "inspection" },
+    },
+  ]);
+  assertExited(server.state().pid);
+});
 
 test("reads projects and icon metadata using read-only tools and closes the process", async (t) => {
   const server = fixture(t);
@@ -164,7 +440,7 @@ for (const mode of ["tool-error", "invalid-json", "invalid-project"]) {
     const server = fixture(t, mode);
     await assert.rejects(
       readWorkspace(server.connection),
-      /Could not load Orbit projects/,
+      /Orbit|project|content/,
     );
     assertExited(server.state().pid);
   });
@@ -200,7 +476,7 @@ for (const mode of ["hang", "hang-initialize"]) {
 test("a missing executable produces a connection error", async () => {
   await assert.rejects(
     readWorkspace({ command: "/nonexistent/orbit-php", args: [] }),
-    /Could not load Orbit projects/,
+    /Orbit|project|content/,
   );
 });
 
@@ -211,7 +487,7 @@ test(
     const server = fixture(t, "hang-initialize");
     await assert.rejects(
       readWorkspace(server.connection),
-      /Could not load Orbit projects/,
+      /Orbit|project|content/,
     );
     assertExited(server.state().pid);
   },

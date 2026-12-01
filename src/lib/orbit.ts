@@ -1,13 +1,7 @@
 import { isAbsolute } from "node:path";
-import { Client, type RequestOptions } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-
-export interface Connection {
-  command: string;
-  args: string[];
-  env?: Record<string, string>;
-  cwd?: string;
-}
+import { withOrbit, type OrbitCall, type Connection } from "./client.ts";
+import { parseProjectDetails, type ProjectDetails } from "./projects.ts";
+export type { Connection } from "./client.ts";
 
 export interface Project {
   id: string;
@@ -16,6 +10,8 @@ export interface Project {
   description: string | null;
   has_local_copy: boolean;
   icon?: string;
+  details?: ProjectDetails;
+  detailError?: string;
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -90,47 +86,45 @@ export function parseProjects(value: unknown): Project[] {
   return value;
 }
 
-export function projectDeepLink(projectId: string): string {
-  if (!uuid.test(projectId)) {
+export type ProjectTarget =
+  | { kind: "task" | "document"; id: string }
+  | { kind: "scratchpad" }
+  | { kind: "dependencies"; filter?: "attention" | "security" | "outdated" };
+
+export function projectDeepLink(
+  projectId: string,
+  target?: ProjectTarget,
+): string {
+  if (
+    !uuid.test(projectId) ||
+    (target && "id" in target && !uuid.test(target.id))
+  )
     throw new Error("The project link is invalid.");
+  const parameters = new URLSearchParams();
+  if (target?.kind === "task") {
+    parameters.set("tab", "board");
+    parameters.set("task", target.id);
   }
-
-  return `orbit://projects/${projectId}`;
-}
-
-async function readTool(
-  client: Client,
-  name: string,
-  args: Record<string, unknown>,
-  options: RequestOptions,
-): Promise<unknown> {
-  const result = await client.request(
-    { method: "tools/call", params: { name, arguments: args } },
-    options,
-  );
-  if (result.isError)
-    throw new Error("Orbit could not read the requested content.");
-  return JSON.parse(
-    result.content
-      .filter((content) => content.type === "text")
-      .map((content) => content.text)
-      .join("\n"),
-  );
+  if (target?.kind === "document") {
+    parameters.set("tab", "documents");
+    parameters.set("document", target.id);
+  }
+  if (target?.kind === "scratchpad") {
+    parameters.set("tab", "overview");
+    parameters.set("scratchpad", "1");
+  }
+  if (target?.kind === "dependencies") {
+    parameters.set("tab", "dependencies");
+    if (target.filter) parameters.set("filter", target.filter);
+  }
+  return `orbit://projects/${projectId}${parameters.size ? `?${parameters}` : ""}`;
 }
 
 async function readProjectIcon(
-  client: Client,
-  projectId: string,
-  options: RequestOptions,
+  call: OrbitCall,
+  details: ProjectDetails,
 ): Promise<string | undefined> {
-  const details = await readTool(
-    client,
-    "read-project-tool",
-    { project_id: projectId },
-    options,
-  );
-  if (!isObject(details) || details.id !== projectId) return;
-  if (details.icon_type === "emoji" && typeof details.icon_emoji === "string")
+  if (details.icon_type === "emoji" && details.icon_emoji)
     return details.icon_emoji;
   if (details.icon_type !== "image") return;
 
@@ -139,12 +133,12 @@ async function readProjectIcon(
   let size: number | undefined;
   let mime: string | undefined;
   do {
-    const chunk = await readTool(
-      client,
-      "read-asset-tool",
-      { project_id: projectId, kind: "icon", offset, length: 65536 },
-      options,
-    );
+    const chunk = await call("read-asset-tool", {
+      project_id: details.id,
+      kind: "icon",
+      offset,
+      length: 65536,
+    });
     if (
       !isObject(chunk) ||
       !Number.isSafeInteger(chunk.size) ||
@@ -193,50 +187,38 @@ export async function readWorkspace(
   signal?: AbortSignal,
   onProjects?: (projects: Project[]) => void,
 ): Promise<Project[]> {
-  signal?.throwIfAborted();
-  const client = new Client(
-    { name: "orbit-raycast", version: "0.1.0" },
-    { versionNegotiation: { mode: "legacy" } },
+  return withOrbit(
+    connection,
+    async (call) => {
+      const projects = parseProjects(await call("read-workspace-tool", {}));
+      onProjects?.(projects);
+      for (let index = 0; index < projects.length; index += 4) {
+        signal?.throwIfAborted();
+        await Promise.all(
+          projects.slice(index, index + 4).map(async (project) => {
+            try {
+              project.details = parseProjectDetails(
+                await call("read-project-tool", { project_id: project.id }),
+                project.id,
+              );
+            } catch {
+              signal?.throwIfAborted();
+              project.detailError =
+                "Could not read this project's content. Refresh and try again.";
+              return;
+            }
+            try {
+              project.icon = await readProjectIcon(call, project.details);
+            } catch {
+              signal?.throwIfAborted();
+              // A missing or unreadable icon keeps the project's initials.
+            }
+          }),
+        );
+        onProjects?.([...projects]);
+      }
+      return projects;
+    },
+    signal,
   );
-  const transport = new StdioClientTransport({
-    ...connection,
-    stderr: "ignore",
-  });
-  // The SDK closes failed handshakes without awaiting process shutdown.
-  const close = transport.close.bind(transport);
-  let closing: Promise<void> | undefined;
-  transport.close = () => (closing ??= close());
-  const options = { signal, timeout: 10_000 };
-
-  try {
-    await client.connect(transport, options);
-    const projects = parseProjects(
-      await readTool(client, "read-workspace-tool", {}, options),
-    );
-    onProjects?.(projects);
-
-    // Populate icons after the list appears, without overwhelming the local server.
-    for (let index = 0; index < projects.length; index += 4) {
-      signal?.throwIfAborted();
-      await Promise.all(
-        projects.slice(index, index + 4).map(async (project) => {
-          try {
-            project.icon = await readProjectIcon(client, project.id, options);
-          } catch {
-            signal?.throwIfAborted();
-            // A missing or unreadable icon keeps the project's initials.
-          }
-        }),
-      );
-      onProjects?.([...projects]);
-    }
-    return projects;
-  } catch {
-    signal?.throwIfAborted();
-    throw new Error(
-      "Could not load Orbit projects. Check the MCP configuration in extension preferences and try again.",
-    );
-  } finally {
-    await transport.close();
-  }
 }
