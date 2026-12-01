@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { Client } from "@modelcontextprotocol/client";
+import { Client, type RequestOptions } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 export interface Connection {
@@ -15,6 +15,7 @@ export interface Project {
   status: string;
   description: string | null;
   has_local_copy: boolean;
+  icon?: string;
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -89,17 +90,108 @@ export function parseProjects(value: unknown): Project[] {
   return value;
 }
 
-export function projectDeepLink(projectId: string, scheme: string): string {
-  if (!uuid.test(projectId) || !["orbit", "orbit-dev"].includes(scheme)) {
+export function projectDeepLink(projectId: string): string {
+  if (!uuid.test(projectId)) {
     throw new Error("The project link is invalid.");
   }
 
-  return `${scheme}://projects/${projectId}`;
+  return `orbit://projects/${projectId}`;
+}
+
+async function readTool(
+  client: Client,
+  name: string,
+  args: Record<string, unknown>,
+  options: RequestOptions,
+): Promise<unknown> {
+  const result = await client.request(
+    { method: "tools/call", params: { name, arguments: args } },
+    options,
+  );
+  if (result.isError)
+    throw new Error("Orbit could not read the requested content.");
+  return JSON.parse(
+    result.content
+      .filter((content) => content.type === "text")
+      .map((content) => content.text)
+      .join("\n"),
+  );
+}
+
+async function readProjectIcon(
+  client: Client,
+  projectId: string,
+  options: RequestOptions,
+): Promise<string | undefined> {
+  const details = await readTool(
+    client,
+    "read-project-tool",
+    { project_id: projectId },
+    options,
+  );
+  if (!isObject(details) || details.id !== projectId) return;
+  if (details.icon_type === "emoji" && typeof details.icon_emoji === "string")
+    return details.icon_emoji;
+  if (details.icon_type !== "image") return;
+
+  const chunks: Buffer[] = [];
+  let offset = 0;
+  let size: number | undefined;
+  let mime: string | undefined;
+  do {
+    const chunk = await readTool(
+      client,
+      "read-asset-tool",
+      { project_id: projectId, kind: "icon", offset, length: 65536 },
+      options,
+    );
+    if (
+      !isObject(chunk) ||
+      !Number.isSafeInteger(chunk.size) ||
+      typeof chunk.size !== "number" ||
+      chunk.size < 1 ||
+      chunk.size > 5 * 1024 * 1024 ||
+      chunk.offset !== offset ||
+      typeof chunk.mime_type !== "string" ||
+      ![
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/svg+xml",
+      ].includes(chunk.mime_type) ||
+      (size !== undefined &&
+        (chunk.size !== size || chunk.mime_type !== mime)) ||
+      typeof chunk.content !== "string" ||
+      !["base64", "utf8"].includes(String(chunk.encoding))
+    )
+      throw new Error("Orbit returned an invalid icon chunk.");
+
+    const bytes = Buffer.from(
+      chunk.content,
+      chunk.encoding === "base64" ? "base64" : "utf8",
+    );
+    size = chunk.size;
+    mime = chunk.mime_type;
+    if (
+      bytes.length < 1 ||
+      bytes.length > 65536 ||
+      offset + bytes.length > size
+    )
+      throw new Error("Orbit returned an invalid icon length.");
+    offset += bytes.length;
+    if (chunk.next_offset !== (offset === size ? null : offset))
+      throw new Error("Orbit returned an invalid icon offset.");
+    chunks.push(bytes);
+  } while (offset < size);
+
+  return `data:${mime};base64,${Buffer.concat(chunks).toString("base64")}`;
 }
 
 export async function readWorkspace(
   connection: Connection,
   signal?: AbortSignal,
+  onProjects?: (projects: Project[]) => void,
 ): Promise<Project[]> {
   signal?.throwIfAborted();
   const client = new Client(
@@ -118,24 +210,27 @@ export async function readWorkspace(
 
   try {
     await client.connect(transport, options);
-    const result = await client.request(
-      {
-        method: "tools/call",
-        params: { name: "read-workspace-tool", arguments: {} },
-      },
-      options,
+    const projects = parseProjects(
+      await readTool(client, "read-workspace-tool", {}, options),
     );
+    onProjects?.(projects);
 
-    if (result.isError) {
-      throw new Error("Orbit could not load the workspace.");
+    // Populate icons after the list appears, without overwhelming the local server.
+    for (let index = 0; index < projects.length; index += 4) {
+      signal?.throwIfAborted();
+      await Promise.all(
+        projects.slice(index, index + 4).map(async (project) => {
+          try {
+            project.icon = await readProjectIcon(client, project.id, options);
+          } catch {
+            signal?.throwIfAborted();
+            // A missing or unreadable icon keeps the project's initials.
+          }
+        }),
+      );
+      onProjects?.([...projects]);
     }
-
-    const text = result.content
-      .filter((content) => content.type === "text")
-      .map((content) => content.text)
-      .join("\n");
-
-    return parseProjects(JSON.parse(text));
+    return projects;
   } catch {
     signal?.throwIfAborted();
     throw new Error(

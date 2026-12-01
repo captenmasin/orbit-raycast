@@ -14,6 +14,7 @@ import {
   readWorkspace,
   type Project,
 } from "./lib/orbit.ts";
+import { projectInitials } from "./lib/project-icons.ts";
 
 export default function SearchProjects() {
   const preferences = getPreferenceValues<Preferences>();
@@ -31,8 +32,12 @@ export default function SearchProjects() {
     async function load() {
       try {
         const connection = parseConnection(preferences.mcpConfiguration);
-        const workspace = await readWorkspace(connection, controller.signal);
-        if (!controller.signal.aborted) setProjects(workspace);
+        await readWorkspace(connection, controller.signal, (workspace) => {
+          if (!controller.signal.aborted) {
+            setProjects([...workspace]);
+            setLoading(false);
+          }
+        });
       } catch (error) {
         if (!controller.signal.aborted)
           setError(
@@ -83,14 +88,15 @@ export default function SearchProjects() {
         actions={<ActionPanel>{connectionActions}</ActionPanel>}
       />
       {projects.map((project) => {
-        const url = projectDeepLink(project.id, preferences.deepLinkScheme);
+        const url = projectDeepLink(project.id);
+        const initials = projectInitials(project.name);
         return (
           <List.Item
             key={project.id}
             id={project.id}
             title={project.name}
             subtitle={project.description ?? undefined}
-            icon="icon.png"
+            icon={{ source: project.icon ?? initials, fallback: initials }}
             keywords={[project.status, project.description ?? ""]}
             accessories={[
               ...(project.has_local_copy

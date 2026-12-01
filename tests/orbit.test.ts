@@ -11,6 +11,7 @@ import {
   projectDeepLink,
   readWorkspace,
 } from "../src/lib/orbit.ts";
+import { projectInitials } from "../src/lib/project-icons.ts";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const connection = {
@@ -52,17 +53,9 @@ test("rejects missing servers, malformed JSON, and invalid process parameters", 
   }
 });
 
-test("builds links for production and development and rejects unsafe targets", () => {
-  assert.equal(
-    projectDeepLink(projectId, "orbit"),
-    `orbit://projects/${projectId}`,
-  );
-  assert.equal(
-    projectDeepLink(projectId, "orbit-dev"),
-    `orbit-dev://projects/${projectId}`,
-  );
-  assert.throws(() => projectDeepLink("../settings", "orbit"));
-  assert.throws(() => projectDeepLink(projectId, "https"));
+test("opens projects in the installed Orbit app and rejects unsafe targets", () => {
+  assert.equal(projectDeepLink(projectId), `orbit://projects/${projectId}`);
+  assert.throws(() => projectDeepLink("../settings"));
 });
 
 test("accepts an empty workspace and rejects incompatible project data", () => {
@@ -87,6 +80,7 @@ function fixture(t: TestContext, mode = "success") {
       JSON.parse(readFileSync(stateFile, "utf8")) as {
         pid: number;
         methods: string[];
+        tools: string[];
       },
   };
 }
@@ -95,7 +89,7 @@ function assertExited(pid: number) {
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 }
 
-test("reads projects over MCP, calls only read-workspace-tool, and closes the process", async (t) => {
+test("reads projects and icon metadata using read-only tools and closes the process", async (t) => {
   const server = fixture(t);
   const projects = await readWorkspace(server.connection);
   assert.equal(projects[0].name, "Orbit");
@@ -105,8 +99,64 @@ test("reads projects over MCP, calls only read-workspace-tool, and closes the pr
     "initialize",
     "notifications/initialized",
     "tools/call",
+    "tools/call",
+  ]);
+  assert.deepEqual(server.state().tools, [
+    "read-workspace-tool",
+    "read-project-tool",
   ]);
   assertExited(server.state().pid);
+});
+
+test("shows the list before loading emoji and complete uploaded icons", async (t) => {
+  const server = fixture(t, "mixed-icons");
+  const updates: { name: string; icon?: string }[][] = [];
+  const projects = await readWorkspace(
+    server.connection,
+    undefined,
+    (projects) =>
+      updates.push(projects.map(({ name, icon }) => ({ name, icon }))),
+  );
+  assert.equal(updates[0].length, 3);
+  assert.equal(updates[0][0].icon, undefined);
+  assert.equal(projects[0].icon, "🪐");
+  assert.ok(projects[1].icon?.startsWith("data:image/png;base64,"));
+  assert.equal(
+    Buffer.from(projects[1].icon!.split(",")[1], "base64").length,
+    70_068,
+  );
+  assert.equal(projects[2].icon, undefined);
+  assert.equal(
+    server.state().tools.filter((tool) => tool === "read-asset-tool").length,
+    2,
+  );
+  assertExited(server.state().pid);
+});
+
+for (const mode of ["icon-missing", "icon-bad-offset", "icon-oversize"]) {
+  test(`${mode} falls back to initials without losing the project`, async (t) => {
+    const server = fixture(t, mode);
+    const projects = await readWorkspace(server.connection);
+    assert.equal(projects[0].name, "Orbit");
+    assert.equal(projects[0].icon, undefined);
+    assertExited(server.state().pid);
+  });
+}
+
+test("matches Orbit's initials for Unicode names and escapes SVG text", () => {
+  for (const [name, initial] of [
+    ["🪐 Orbit", "O"],
+    ["_-42 tasks", "4"],
+    ["日本語", "日"],
+    ["ßeta", "S"],
+    ["&", "&amp;"],
+    ["", "?"],
+  ]) {
+    const icons = projectInitials(name);
+    const light = Buffer.from(icons.light.split(",")[1], "base64").toString();
+    assert.ok(light.includes(`>${initial}</text>`));
+    assert.notEqual(icons.light, icons.dark);
+  }
 });
 
 for (const mode of ["tool-error", "invalid-json", "invalid-project"]) {

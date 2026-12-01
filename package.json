@@ -3,7 +3,7 @@
   "name": "orbit",
   "title": "Orbit",
   "description": "Find your Orbit projects and open them in the desktop app.",
-  "icon": "icon.png",
+  "icon": "orbit.png",
   "author": "mason",
   "license": "MIT",
   "platforms": [
@@ -31,27 +31,9 @@
     {
       "name": "mcpConfiguration",
       "title": "Orbit MCP Configuration",
-      "description": "In Orbit, open Settings → Connections → Connect an AI client, copy the configuration, and paste it here. This starts the configured local command.",
+      "description": "In Orbit, open Settings \u2192 Connections \u2192 Connect an AI client, copy the configuration, and paste it here. This starts the configured local command.",
       "type": "textfield",
       "required": true
-    },
-    {
-      "name": "deepLinkScheme",
-      "title": "Open Projects In",
-      "description": "Match the app to the workspace in your MCP configuration. Use Orbit Development for development workspace data.",
-      "type": "dropdown",
-      "required": true,
-      "default": "orbit",
-      "data": [
-        {
-          "title": "Orbit",
-          "value": "orbit"
-        },
-        {
-          "title": "Orbit Development",
-          "value": "orbit-dev"
-        }
-      ]
     }
   ],
   "scripts": {
