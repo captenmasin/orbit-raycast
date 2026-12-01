@@ -1,70 +1,15 @@
-import { useEffect, useState } from "react";
+import { Action, ActionPanel, Icon, List } from "@raycast/api";
+import { useWorkspace } from "./hooks/use-orbit.ts";
+import { projectDeepLink } from "./lib/orbit.ts";
+import { ConnectionActions, projectIcon } from "./components/common.tsx";
 import {
-  Action,
-  ActionPanel,
-  Icon,
-  Keyboard,
-  List,
-  getPreferenceValues,
-  openExtensionPreferences,
-} from "@raycast/api";
-import {
-  parseConnection,
-  projectDeepLink,
-  readWorkspace,
-  type Project,
-} from "./lib/orbit.ts";
+  CaptureActions,
+  ProjectResources,
+} from "./components/project-resources.tsx";
 
 export default function SearchProjects() {
-  const preferences = getPreferenceValues<Preferences>();
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [error, setError] = useState<string>();
-  const [loading, setLoading] = useState(true);
-  const [refresh, setRefresh] = useState(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError(undefined);
-    setProjects([]);
-
-    async function load() {
-      try {
-        const connection = parseConnection(preferences.mcpConfiguration);
-        const workspace = await readWorkspace(connection, controller.signal);
-        if (!controller.signal.aborted) setProjects(workspace);
-      } catch (error) {
-        if (!controller.signal.aborted)
-          setError(
-            error instanceof Error
-              ? error.message
-              : "Could not load Orbit projects.",
-          );
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    }
-
-    void load();
-    return () => controller.abort();
-  }, [preferences.mcpConfiguration, refresh]);
-
-  const connectionActions = (
-    <>
-      <Action
-        title="Refresh Projects"
-        icon={Icon.ArrowClockwise}
-        shortcut={Keyboard.Shortcut.Common.Refresh}
-        onAction={() => setRefresh((value) => value + 1)}
-      />
-      <Action
-        title="Open Extension Preferences"
-        icon={Icon.Gear}
-        onAction={openExtensionPreferences}
-      />
-    </>
-  );
-
+  const { projects, loading, error, refresh } = useWorkspace();
+  const connectionActions = <ConnectionActions refresh={refresh} />;
   return (
     <List
       isLoading={loading}
@@ -83,14 +28,14 @@ export default function SearchProjects() {
         actions={<ActionPanel>{connectionActions}</ActionPanel>}
       />
       {projects.map((project) => {
-        const url = projectDeepLink(project.id, preferences.deepLinkScheme);
+        const url = projectDeepLink(project.id);
         return (
           <List.Item
             key={project.id}
             id={project.id}
             title={project.name}
             subtitle={project.description ?? undefined}
-            icon="icon.png"
+            icon={projectIcon(project)}
             keywords={[project.status, project.description ?? ""]}
             accessories={[
               ...(project.has_local_copy
@@ -110,6 +55,12 @@ export default function SearchProjects() {
                   icon={Icon.AppWindow}
                   target={url}
                 />
+                <Action.Push
+                  title="Project Actions"
+                  icon={Icon.Folder}
+                  target={<ProjectResources project={project} />}
+                />
+                <CaptureActions projectId={project.id} />
                 <Action.CopyToClipboard
                   title="Copy Project Link"
                   content={url}
